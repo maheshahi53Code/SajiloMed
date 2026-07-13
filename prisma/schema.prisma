@@ -1,0 +1,479 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ── Identity & parties ─────────────────────────────────────────────
+
+enum Role {
+  CUSTOMER
+  PHARMACY
+  SUPPLIER
+  ADMIN
+}
+
+enum SupplierType {
+  WHOLESALER
+  IMPORTER
+}
+
+enum Tier {
+  GENERAL
+  PREMIUM
+  GOLD
+}
+
+model User {
+  id           String     @id @default(cuid())
+  email        String     @unique
+  passwordHash String
+  name         String
+  phone        String?
+  role         Role
+  pharmacyId   String?
+  supplierId   String?
+  pharmacy     Pharmacy?  @relation(fields: [pharmacyId], references: [id])
+  supplier     Supplier?  @relation(fields: [supplierId], references: [id])
+  carePlans    CarePlan[]
+  createdAt    DateTime   @default(now())
+}
+
+model Pharmacy {
+  id             String  @id @default(cuid())
+  name           String
+  address        String
+  pan            String  @unique
+  ddaLicence     String
+  pharmacistName String
+  pharmacistNpc  String
+  anonCode       String  @unique // "A314" → masked as "Pharmacy #A314"
+  distanceKm     Float? // seeded, for marketplace compare card
+  deliveryMins   Int?
+  verified       Boolean @default(true)
+
+  users        User[]
+  subscription Subscription?
+  batches      Batch[]
+  sales        Sale[]
+  saleReturns  SaleReturn[]
+  creditNotes  CreditNote[]
+  purchases    Purchase[]
+  ledger       InventoryLedger[]
+  requests     RestockRequest[]
+  offers       Offer[]
+  trades       CentralTrade[]
+}
+
+model Supplier {
+  id       String         @id @default(cuid())
+  name     String // NEVER serialized to pharmacy-facing DTOs
+  pan      String         @unique
+  type     SupplierType
+  verified Boolean        @default(true)
+  users    User[]
+  bids     Bid[]
+  offers   Offer[]
+  trades   CentralTrade[]
+}
+
+model Subscription {
+  id         String   @id @default(cuid())
+  pharmacyId String   @unique
+  pharmacy   Pharmacy @relation(fields: [pharmacyId], references: [id])
+  tier       Tier     @default(GENERAL)
+  pricePaisa Int      @default(0)
+  startedAt  DateTime @default(now())
+}
+
+// ── Catalog & stock ────────────────────────────────────────────────
+
+model Product {
+  id       String  @id @default(cuid())
+  molecule String // "Metformin"
+  form     String // "tablet" | "sachet" | "capsule"
+  strength String // "500mg"
+  rxClass  String // "OTC" | "Rx"
+  category String // "everyday" | "wellness" | "chronic" | "rare"
+  blurb    String? // marketplace card copy, e.g. "fever & pain"
+  brands   Brand[]
+
+  requestItems RestockRequestItem[]
+
+  @@unique([molecule, form, strength])
+}
+
+model Brand {
+  id           String  @id @default(cuid())
+  productId    String
+  product      Product @relation(fields: [productId], references: [id])
+  name         String // "Glycomet 500"
+  manufacturer String // "USV"
+  packSize     Int // units per pack
+
+  batches      Batch[]
+  ledger       InventoryLedger[]
+  requestItems RestockRequestItem[]
+  offers       Offer[]
+  carePlanItems CarePlanItem[]
+
+  @@unique([name, manufacturer])
+}
+
+model Batch {
+  id             String   @id @default(cuid())
+  pharmacyId     String
+  brandId        String
+  pharmacy       Pharmacy @relation(fields: [pharmacyId], references: [id])
+  brand          Brand    @relation(fields: [brandId], references: [id])
+  batchNo        String // "AML2291"
+  expiry         DateTime // rendered "03-2027"
+  qtyOnHand      Int
+  costPaisa      Int // per unit
+  salePricePaisa Int // per unit; marketplace compare price
+
+  @@unique([pharmacyId, brandId, batchNo])
+}
+
+enum LedgerTxn {
+  OPENING
+  PURCHASE
+  SALE
+  SALE_RETURN
+  ADJUSTMENT
+}
+
+model InventoryLedger {
+  id         String    @id @default(cuid())
+  pharmacyId String
+  brandId    String
+  batchId    String?
+  txn        LedgerTxn
+  refType    String // "Sale" | "Purchase" | "SaleReturn" | …
+  refId      String
+  refLabel   String // "SM-B/4471", "RTN-000031", "multiple"
+  qtyIn      Int       @default(0)
+  qtyOut     Int       @default(0)
+  balance    Int // running balance per brand
+  mitiBs     String // "2083-03-27"
+  dateAd     DateTime
+  pharmacy   Pharmacy  @relation(fields: [pharmacyId], references: [id])
+  brand      Brand     @relation(fields: [brandId], references: [id])
+
+  @@index([pharmacyId, brandId, dateAd])
+}
+
+// ── Documents (sequential, gap-free, immutable) ────────────────────
+
+enum DocKind {
+  INVOICE
+  CREDIT_NOTE
+  SALE_RETURN
+  CENTRAL_INVOICE
+  CENTRAL_PURCHASE
+}
+
+enum SaleType {
+  CASH
+  CREDIT
+}
+
+/// Gap-free numbering: incremented with SELECT … FOR UPDATE inside the
+/// same transaction that inserts the document, so a number is consumed
+/// only if the document commits.
+model DocCounter {
+  id         String  @id @default(cuid())
+  scopeId    String // pharmacyId or "CENTRAL"
+  kind       DocKind
+  fiscalYear String // "2082/83"
+  next       Int     @default(1)
+
+  @@unique([scopeId, kind, fiscalYear])
+}
+
+model Sale {
+  id            String    @id @default(cuid())
+  pharmacyId    String
+  pharmacy      Pharmacy  @relation(fields: [pharmacyId], references: [id])
+  fiscalYear    String
+  seq           Int
+  invoiceNo     String    @unique // "SM-2082/83-004172" — immutable once issued
+  type          SaleType
+  customerName  String
+  customerAddr  String?
+  buyerPan      String? // B2B only
+  paymentMode   String // "cash" | "eSewa / online" | "credit"
+  mitiBs        String
+  dateAd        DateTime
+  subtotalPaisa Int // taxable
+  vatPaisa      Int // 13%
+  totalPaisa    Int
+  duePaisa      Int       @default(0)
+  dueDateAd     DateTime?
+  amountInWords String
+
+  items       SaleItem[]
+  returns     SaleReturn[]
+  creditNotes CreditNote[]
+
+  @@unique([pharmacyId, fiscalYear, seq])
+}
+
+model SaleItem {
+  id        String   @id @default(cuid())
+  saleId    String
+  sale      Sale     @relation(fields: [saleId], references: [id])
+  brandId   String
+  batchId   String
+  itemLabel String // "Amlodipine 5mg tablet" (frozen at issue)
+  batchNo   String
+  expiry    DateTime
+  qty       Int
+  ratePaisa Int // sale rate per unit (pre-VAT)
+  costPaisa Int // for margin analytics
+}
+
+model SaleReturn {
+  id          String           @id @default(cuid())
+  pharmacyId  String
+  pharmacy    Pharmacy         @relation(fields: [pharmacyId], references: [id])
+  fiscalYear  String
+  seq         Int
+  returnNo    String           @unique // "RTN-000031"
+  saleId      String
+  sale        Sale             @relation(fields: [saleId], references: [id])
+  reason      String
+  mitiBs      String
+  dateAd      DateTime
+  amountPaisa Int // VAT-inclusive credit total
+  creditNote  CreditNote?
+  items       SaleReturnItem[]
+
+  @@unique([pharmacyId, fiscalYear, seq])
+}
+
+model SaleReturnItem {
+  id           String     @id @default(cuid())
+  saleReturnId String
+  saleReturn   SaleReturn @relation(fields: [saleReturnId], references: [id])
+  brandId      String
+  batchId      String
+  qty          Int
+  ratePaisa    Int
+}
+
+model CreditNote {
+  id           String           @id @default(cuid())
+  pharmacyId   String
+  pharmacy     Pharmacy         @relation(fields: [pharmacyId], references: [id])
+  fiscalYear   String
+  seq          Int
+  cnNo         String           @unique // "CN-2082/83-000019"
+  saleId       String // against invoice — required
+  sale         Sale             @relation(fields: [saleId], references: [id])
+  saleReturnId String?          @unique
+  saleReturn   SaleReturn?      @relation(fields: [saleReturnId], references: [id])
+  reason       String
+  issuedToName String
+  issuedToPan  String?
+  mitiBs       String
+  dateAd       DateTime
+  taxablePaisa Int
+  vatPaisa     Int
+  totalPaisa   Int
+  items        CreditNoteItem[]
+
+  @@unique([pharmacyId, fiscalYear, seq])
+}
+
+model CreditNoteItem {
+  id           String     @id @default(cuid())
+  creditNoteId String
+  creditNote   CreditNote @relation(fields: [creditNoteId], references: [id])
+  particulars  String
+  qty          Int
+  ratePaisa    Int
+  amountPaisa  Int
+}
+
+/// Pharmacy purchase register (Purchase Book). Bid purchases post here
+/// automatically with supplierName "SajiloMed Central" — the real
+/// supplier is never revealed (merchant-of-record anonymity rule).
+model Purchase {
+  id             String        @id @default(cuid())
+  pharmacyId     String
+  pharmacy       Pharmacy      @relation(fields: [pharmacyId], references: [id])
+  billNo         String // "SM-B/4471" (Central) or supplier bill no
+  supplierName   String // "SajiloMed Central" for bid buys
+  supplierPan    String
+  fromBid        Boolean       @default(false)
+  centralTradeId String?       @unique
+  centralTrade   CentralTrade? @relation(fields: [centralTradeId], references: [id])
+  mitiBs         String
+  dateAd         DateTime
+  taxablePaisa   Int
+  vatPaisa       Int // input VAT claimable
+  totalPaisa     Int
+  items          PurchaseItem[]
+}
+
+model PurchaseItem {
+  id         String   @id @default(cuid())
+  purchaseId String
+  purchase   Purchase @relation(fields: [purchaseId], references: [id])
+  brandId    String
+  batchNo    String
+  expiry     DateTime
+  qty        Int
+  costPaisa  Int
+}
+
+// ── Blind bidding & Central clearing ───────────────────────────────
+
+enum RequestStatus {
+  OPEN
+  AWARDED
+  EXPIRED
+  CANCELLED
+}
+
+enum BidStatus {
+  ACTIVE
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum OfferStatus {
+  OPEN
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+model RestockRequest {
+  id         String               @id @default(cuid())
+  reqNo      String               @unique // "R-88"
+  pharmacyId String // NEVER serialized to suppliers
+  pharmacy   Pharmacy             @relation(fields: [pharmacyId], references: [id])
+  tier       Tier // tier at posting time (drives window/pills)
+  status     RequestStatus        @default(OPEN)
+  closesAt   DateTime // 48h window for General
+  items      RestockRequestItem[]
+  bids       Bid[]
+  createdAt  DateTime             @default(now())
+}
+
+model RestockRequestItem {
+  id            String         @id @default(cuid())
+  requestId     String
+  request       RestockRequest @relation(fields: [requestId], references: [id])
+  productId     String // molecule (always set)
+  product       Product        @relation(fields: [productId], references: [id])
+  brandId       String? // set when brandRequired
+  brand         Brand?         @relation(fields: [brandId], references: [id])
+  brandRequired Boolean        @default(false) // brand line = exact brand only
+  qty           Int
+}
+
+model Bid {
+  id              String         @id @default(cuid())
+  requestId       String
+  request         RestockRequest @relation(fields: [requestId], references: [id])
+  supplierId      String // NEVER serialized to pharmacies
+  supplier        Supplier       @relation(fields: [supplierId], references: [id])
+  bidderLabel     String // "A" | "B" | "C" — assigned per request
+  totalPaisa      Int
+  creditTermsDays Int? // structured Gold terms ↓
+  deliveryTime    String? // "Next day · before 11am"
+  financing       String? // "0% BNPL · SajiloMed-backed"
+  expiryMonths    Int? // ≥18 guaranteed for Premium
+  status          BidStatus      @default(ACTIVE)
+  centralTrade    CentralTrade?
+  createdAt       DateTime       @default(now())
+
+  @@unique([requestId, supplierId])
+}
+
+/// Gold two-way: unprompted supplier offer pushed to a pharmacy.
+model Offer {
+  id              String      @id @default(cuid())
+  supplierId      String // masked as "Bidder D" etc. to the pharmacy
+  supplier        Supplier    @relation(fields: [supplierId], references: [id])
+  pharmacyId      String
+  pharmacy        Pharmacy    @relation(fields: [pharmacyId], references: [id])
+  brandId         String
+  brand           Brand       @relation(fields: [brandId], references: [id])
+  bidderLabel     String      @default("D")
+  qty             Int
+  unitPricePaisa  Int
+  vsLastCostNote  String? // "18% below your last cost"
+  creditTermsDays Int?
+  deliveryTime    String?
+  financing       String?
+  expiryMonths    Int?
+  status          OfferStatus @default(OPEN)
+  createdAt       DateTime    @default(now())
+}
+
+/// Merchant of record — a supplier↔pharmacy trade produces TWO
+/// documents. Neither party ever appears on the other's paperwork.
+model CentralTrade {
+  id    String @id @default(cuid())
+  bidId String @unique
+  bid   Bid    @relation(fields: [bidId], references: [id])
+
+  // leg 1 · supplier → Central (supplier invoices SajiloMed)
+  supplierId       String
+  supplier         Supplier @relation(fields: [supplierId], references: [id])
+  supplierDocNo    String   @unique // Central's purchase doc no, sequential
+  leg1TaxablePaisa Int
+  leg1VatPaisa     Int
+
+  // leg 2 · Central → pharmacy (SajiloMed invoices the pharmacy, "SM-B/…")
+  pharmacyId       String
+  pharmacy         Pharmacy @relation(fields: [pharmacyId], references: [id])
+  centralInvoiceNo String   @unique
+  leg2TaxablePaisa Int // leg1 taxable + platform fee
+  leg2VatPaisa     Int
+  platformFeePaisa Int // 2–3%
+  vatStrategy      String // "FULL_MOR" | "COMMISSION_ONLY"
+
+  purchase  Purchase?
+  createdAt DateTime  @default(now())
+}
+
+// ── Customer side ──────────────────────────────────────────────────
+
+model CarePlan {
+  id           String         @id @default(cuid())
+  userId       String
+  user         User           @relation(fields: [userId], references: [id])
+  phone        String
+  pricePaisa   Int            @default(19900) // NPR 199/mo
+  status       String         @default("active")
+  nextRefillAd DateTime?
+  items        CarePlanItem[]
+  createdAt    DateTime       @default(now())
+}
+
+model CarePlanItem {
+  id          String   @id @default(cuid())
+  carePlanId  String
+  carePlan    CarePlan @relation(fields: [carePlanId], references: [id])
+  brandId     String
+  brand       Brand    @relation(fields: [brandId], references: [id])
+  qtyPerMonth Int
+}
+
+model RareMedRequest {
+  id        String   @id @default(cuid())
+  medicine  String // "Levetiracetam 500mg"
+  phone     String
+  userId    String?
+  status    String   @default("searching")
+  createdAt DateTime @default(now())
+}

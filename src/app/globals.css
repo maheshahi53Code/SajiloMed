@@ -1,0 +1,125 @@
+@import "tailwindcss";
+
+/*
+ * SajiloMed design tokens — encoded from design_handoff_sajilomed/README.md.
+ * Three surfaces (marketplace, pharmacy ERP, supplier portal) share these.
+ */
+@theme {
+  /* ── Ink / dark surfaces ─────────────────────────────────────── */
+  --color-ink: #10312e; /* sidebar, dark sections, primary text */
+  --color-ink-2: #16413b; /* nested dark cards */
+  --color-ink-3: #1b4740; /* dark hover, active nav */
+  --color-ink-4: #2e4e48; /* chart purchase bars, SELL chip bg */
+  --color-ink-line: #2c4b45; /* dividers on dark */
+
+  /* ── Brand ───────────────────────────────────────────────────── */
+  --color-primary: #157a68; /* buttons, links, accents, verified */
+  --color-primary-foreground: #ffffff;
+  --color-teal-light: #6fbfad; /* accent text on dark */
+
+  /* ── Canvas & cards ──────────────────────────────────────────── */
+  --color-paper: #f6f9f8; /* marketing bg, input fills */
+  --color-portal: #eef3f1; /* seller portal canvas */
+  --color-card: #ffffff;
+  --color-card-foreground: #10312e;
+  --color-tint: #e7f0ed; /* info bands */
+  --color-tint-head: #f0f5f3; /* table headers, header search fill */
+  --color-tint-row: #f4faf8; /* selected / best rows */
+
+  /* ── Lines & text ────────────────────────────────────────────── */
+  --color-line: #dce7e3; /* card/table borders */
+  --color-line-soft: #eef3f1; /* row dividers */
+  --color-body: #4a6560; /* secondary text */
+  --color-muted: #7a9a93; /* tertiary/labels */
+  --color-muted-dark: #8fb5ac; /* muted on dark */
+  --color-dark-body: #c4dad3; /* body text on dark */
+
+  /* ── Warn / alert ────────────────────────────────────────────── */
+  --color-warn: #b4592a;
+  --color-warn-text: #a33b3b;
+  --color-warn-fill: #f7ede4;
+  --color-warn-fill-red: #fbede9;
+  --color-warn-fill-gold: #fbf7ec;
+  --color-warn-line: #e7c4b8;
+  --color-warn-line-soft: #e7d2bc;
+
+  /* ── Gold tier / credit ──────────────────────────────────────── */
+  --color-gold: #c79a3b; /* Gold tier, donut credit segment */
+  --color-gold-text: #8a6d2b;
+  --color-gold-line: #e7dcc0;
+
+  /* ── shadcn/ui compatibility mapping ─────────────────────────── */
+  --color-background: #f6f9f8;
+  --color-foreground: #10312e;
+  --color-border: #dce7e3;
+  --color-input: #dce7e3;
+  --color-ring: #157a68;
+  --color-secondary: #e7f0ed;
+  --color-secondary-foreground: #157a68;
+  --color-accent: #f0f5f3;
+  --color-accent-foreground: #10312e;
+  --color-destructive: #a33b3b;
+  --color-destructive-foreground: #ffffff;
+  --color-popover: #ffffff;
+  --color-popover-foreground: #10312e;
+  --color-muted-foreground: #7a9a93;
+
+  /* ── Typography ──────────────────────────────────────────────── */
+  --font-sans: var(--font-instrument-sans), "Helvetica Neue", sans-serif;
+  --font-serif: var(--font-instrument-serif), Georgia, serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
+
+  /* ── Radius ──────────────────────────────────────────────────── */
+  --radius-card: 14px;
+  --radius-card-sm: 12px;
+  --radius-btn: 9px;
+  --radius-input: 8px;
+  --radius-pill: 999px;
+
+  /* ── Shadows (cards use borders, not shadows) ────────────────── */
+  --shadow-hero: 0 20px 48px rgba(16, 49, 46, 0.1);
+  --shadow-search: 0 8px 24px rgba(16, 49, 46, 0.08);
+}
+
+/* Uppercase micro-labels: 10.5–12.5px / 700 / wide tracking */
+@utility label-caps {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+a {
+  color: var(--color-primary);
+}
+a:hover {
+  color: var(--color-ink);
+}
+
+::placeholder {
+  color: var(--color-muted);
+}
+
+/* Print: only the .print-doc region (tax invoice / credit note) */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-doc,
+  .print-doc * {
+    visibility: visible;
+  }
+  .print-doc {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    border: none !important;
+    box-shadow: none !important;
+  }
+}
